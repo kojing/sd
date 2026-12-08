@@ -4,35 +4,37 @@
 
 ![preview](preview.png)
 
-左から basecolor（Emboss で陰影を焼き込み、角丸マスク適用）、height、normal。
-画像は `preview_numpy.py` による近似で、SD の実際の出力とは細部が異なる。
+左から basecolor、height、normal（`gen_height.py` が出すプレビュー。SD の Emboss とは陰影の付き方が少し違う）。
 
-## 考え方
+## 流れ
 
-- 折れ目は「中心が鋭く、外側へなめらかに消える」断面にする（Shape の Thorn）。
-  細い Pyramid だと切り傷のように見える。
-- 長い折れ・枝分かれ・細かいシワの3段に分け、本数は少なく長くする。多いとアルミホイルっぽくなる。
-- 高周波 Warp で線をギザギザにしてから、低周波 Warp で大きく曲げる。
-- 紙の繊維ノイズはごく弱く（入れすぎるとサンドペーパーになる）。
+1. `python gen_height.py --seed 5`（要 numpy / scipy / pillow）→ `height_5.png`（16bit）
+2. SD の Python Editor で `build_sd.py` を Run → height を Bitmap（リンク）で読み込み、normal / basecolor / mask を出すグラフができる
 
-## ノード構成
+SD には折れ線を描くノードが無いため、シワの形は Python 側で作り、SD 側は陰影・色・形を担当する。
+`height_5.png` はリポジトリに同梱しているので、Python 環境が無くても 2 から試せる。
 
-1. 0.5 グレーの Uniform に、Shape(Thorn) → Transformation（オフセット）を Add（尾根）/ Subtract（谷）で重ねる
-2. Warp（Perlin scale 18）→ Warp（Perlin scale 2.5）→ Blur
-3. Perlin → Blur を Add Sub（柔らかい膨らみ）
-4. Gaussian Noise を Add Sub（紙の繊維）
-5. 出力：height / normal / basecolor（Emboss）/ mask（Square → Blur → Histogram Scan）
+## シワの考え方
 
-## 主な調整パラメータ（build_sd.py 冒頭）
+- 折れ線は「ほぼ直進＋ときどきカクッと折れる」ランダムウォーク。細かく揺らし続けるとミミズっぽくなる
+- 主役の長い折れ（中心から両方向に伸ばし、途中から枝分かれ）＋中くらいの折れ＋細かいクシャの3段
+- 細かいクシャの6割は大きな折れの近くに寄せる（実物は折れの周りにシワが集まる）
+- 断面は複数半径のぼかしの合成で「中心が鋭く外へなめらかに消える」形。単一のぼかしだとゴムっぽく、細い三角だと切り傷っぽい
+- 低周波ノイズの大きな膨らみと、縦横の布目を少し足す
 
-| 名前 | 役割 |
-|---|---|
-| `SEED` | 折れの配置 |
-| `CREASE_TIERS` | 3段それぞれの本数・長さ・幅・強さ |
-| `VALLEY_RATIO` | 谷になる割合 |
-| `JITTER_*` / `WARP_*` | ギザギザ／大きな曲がり |
-| `LOWFREQ_OPACITY` / `FIBER_OPACITY` | 膨らみ／繊維 |
+## 調整パラメータ
+
+| どこ | 名前 | 役割 |
+|---|---|---|
+| gen_height.py | `MAIN_*` / `MID_*` / `SMALL_*` | 各段の本数・長さ・幅・強さ |
+| gen_height.py | `JITTER` / `KINK_PROB` | 線の揺れ／カクッと折れる頻度 |
+| gen_height.py | `SMALL_CLUSTER` | 細かいクシャを大きな折れに寄せる割合 |
+| gen_height.py | `BULGE` / `GRAIN` | 大きな膨らみ／布目 |
+| build_sd.py | `NORMAL_INTENSITY` / `EMBOSS_INTENSITY` / `LIGHT_ANGLE` | 陰影 |
+| build_sd.py | `BASE_COLOR` / `HIGHLIGHT` / `SHADOW` | 色 |
+| build_sd.py | `STICKER_SIZE` / `CORNER_SOFTNESS` | ステッカーの形 |
 
 ## 検証状況
 
-- SD 上では未実行。Shape の Pattern 番号（Thorn = 5 と仮定）やパラメータ ID が違う場合は `[WARN]` が出る。
+- `gen_height.py`：実行・確認済み
+- `build_sd.py`：SD 上では未実行。Bitmap の読み込み（`SDResourceBitmap.sNewFromFile`）や Emboss のパラメータ ID が違う場合は `[WARN]` が出る

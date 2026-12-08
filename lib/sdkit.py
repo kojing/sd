@@ -6,6 +6,7 @@ sdkit.py — Substance Designer グラフを Python で組み立てるための�
 - connect() : ピン接続（ID 省略時は最初の入出力）
 - lib()     : ライブラリノードを identifier で検索して配置
 - atom()    : アトミックノード（sbs::compositing::*）を配置
+- bitmap()  : 画像ファイルを Bitmap ノードとして配置
 - blend() / blur() / output()
 
 合わない ID は例外で止めずに [WARN] と候補一覧をコンソールに出す。
@@ -164,12 +165,14 @@ def lib_resource(identifier, keyword):
 # ノード作成
 # ------------------------------------------------------------------
 graph = None
+package = None
 
 
 def new_graph(name, size_log2=11):
     """新しいパッケージにグラフを作り、以降の atom()/lib() の作成先にする"""
-    global graph
+    global graph, package
     pkg = pkg_mgr.newUserPackage()
+    package = pkg
     graph = SDSBSCompGraph.sNew(pkg)
     graph.setIdentifier(name)
     try:
@@ -198,6 +201,20 @@ def lib(identifier, keyword, pos):
     if r is None:
         return None
     n = graph.newInstanceNode(r)
+    n.setPosition(float2(*pos))
+    return n
+
+
+def bitmap(path, pos, embed=False):
+    """画像ファイルを Bitmap リソースとして読み込み、ノードとして配置する（既定はリンク）"""
+    from sd.api.sdresourcebitmap import SDResourceBitmap
+    from sd.api.sdresource import EmbedMethod
+    if not os.path.exists(path):
+        warn("bitmap not found: %s" % path)
+        return None
+    method = EmbedMethod.CopiedAndLinked if embed else EmbedMethod.Linked
+    res = SDResourceBitmap.sNewFromFile(package, path, method)
+    n = graph.newInstanceNode(res)
     n.setPosition(float2(*pos))
     return n
 
