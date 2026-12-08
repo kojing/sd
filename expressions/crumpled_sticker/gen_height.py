@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw
 # ------------------------------------------------------------------
 MAIN_COUNT = 3              # 主役の折れの本数（中心から両方向に伸びる）
 MAIN_HALF_LENGTH = (0.25, 0.45)
-MAIN_WIDTH = 0.035
+MAIN_WIDTH = 0.028
 MAIN_AMP = (0.8, 1.2)
 BRANCH_PROB = 0.6           # 主役の途中から枝が出る確率
 BRANCH_LENGTH = (0.06, 0.18)
@@ -38,17 +38,25 @@ MID_LENGTH = (0.10, 0.30)
 MID_WIDTH = 0.018
 MID_AMP = (0.25, 0.5)
 
-SMALL_COUNT = 140
-SMALL_LENGTH = (0.02, 0.09)
-SMALL_WIDTH = 0.006
-SMALL_AMP = (0.06, 0.16)
+SMALL_COUNT = 90
+SMALL_LENGTH = (0.04, 0.14)
+SMALL_WIDTH = 0.005
+SMALL_AMP = (0.04, 0.11)
 SMALL_CLUSTER = 0.6         # 大きな折れの近くに寄せる割合
+SMALL_ALIGN = 0.5           # 寄せたシワの向きを近くの折れに揃える度合い（0〜1）
+TWIN_OFFSET = 0.004         # 主役の折れに添える逆向きの細い線（折り目の段差）
+TWIN_AMP = 0.15
+
+SOFT_COUNT = 5               # 幅広でなだらかな折れ（シールが浮いたような波）
+SOFT_LENGTH = (0.3, 0.6)
+SOFT_WIDTH = 0.07
+SOFT_AMP = (0.3, 0.5)
 
 JITTER = 0.2                # 線の揺れ（大きいほどギザギザ）
 KINK_PROB = 0.12            # カクッと折れる確率（1ステップあたり）
-BULGE = 0.5                 # 大きな膨らみ
+BULGE = 0.9                 # 大きな膨らみ
 BULGE_FINE = 0.12
-GRAIN = 0.012               # 紙の布目（height に足す量）
+GRAIN = 0.03               # 紙の布目（height に足す量）
 
 
 def noise(n, scale, seed):
@@ -57,7 +65,7 @@ def noise(n, scale, seed):
     return (f - f.min()) / (f.max() - f.min())
 
 
-def walk(x, y, ang, length, step, jitter):
+def walk(x, y, ang, length, step, jitter, angs=None):
     pts = [(x, y)]
     for _ in range(max(2, int(length / step))):
         ang += random.gauss(0, jitter * 0.35)
@@ -66,10 +74,16 @@ def walk(x, y, ang, length, step, jitter):
         x += np.cos(ang) * step
         y += np.sin(ang) * step
         pts.append((x, y))
+        if angs is not None:
+            angs.append(ang)
     return pts
 
 
-def crease_field(n, polys, width):
+PROFILE_SHARP = ((0.0, 0.25), (0.25, 0.3), (0.6, 0.25), (1.5, 0.2))   # (半径の倍率, 重み)
+PROFILE_SOFT = ((0.5, 0.4), (1.0, 0.35), (2.0, 0.25))
+
+
+def crease_field(n, polys, width, profile=PROFILE_SHARP):
     img = Image.new("F", (n, n), 0)
     d = ImageDraw.Draw(img)
     lw = max(1, n // 1024)
@@ -83,7 +97,7 @@ def crease_field(n, polys, width):
     a = np.array(img) / lw
     w = width * n
     h = np.zeros((n, n))
-    for k, wt in ((0.0, 0.25), (0.25, 0.3), (0.6, 0.25), (1.5, 0.2)):
+    for k, wt in profile:
         s = max(w * k, 0.8 * n / 1024)
         h += wt * ndi.gaussian_filter(a, s, mode="wrap") * np.sqrt(2 * np.pi) * s
     return h
@@ -92,15 +106,22 @@ def crease_field(n, polys, width):
 def generate(n, seed):
     random.seed(seed)
     rng = np.random.default_rng(seed)
-    main, mid, small = [], [], []
+    main, mid, small, twins, anchors = [], [], [], [], []
 
     for _ in range(MAIN_COUNT):
         x, y = random.uniform(0.15, 0.85), random.uniform(0.15, 0.85)
         ang = random.uniform(0, 2 * np.pi)
         amp = random.choice([1, -1]) * random.uniform(*MAIN_AMP)
         for dirn in (0, np.pi):
-            pts = walk(x, y, ang + dirn, random.uniform(*MAIN_HALF_LENGTH), 0.012, JITTER)
+            angs = []
+            pts = walk(x, y, ang + dirn, random.uniform(*MAIN_HALF_LENGTH), 0.012, JITTER, angs)
             main.append((pts, amp))
+            # 折り目の段差：少しずらした逆向きの細い線
+            side = random.choice([1, -1])
+            twin = [(px - np.sin(a) * TWIN_OFFSET * side, py + np.cos(a) * TWIN_OFFSET * side)
+                    for (px, py), a in zip(pts[1:], angs)]
+            twins.append((twin, -amp * TWIN_AMP))
+            anchors.extend((p, a) for p, a in zip(pts[1:], angs))
             for p in pts[3::6]:
                 if random.random() < BRANCH_PROB:
                     b_ang = ang + dirn + random.choice([1, -1]) * random.uniform(0.6, 1.3)
@@ -108,23 +129,34 @@ def generate(n, seed):
                                 amp * random.uniform(0.3, 0.6)))
 
     for _ in range(MID_COUNT):
+        angs = []
         pts = walk(random.random(), random.random(), random.uniform(0, 2 * np.pi),
-                   random.uniform(*MID_LENGTH), 0.01, JITTER)
+                   random.uniform(*MID_LENGTH), 0.01, JITTER, angs)
+        anchors.extend((p, a) for p, a in zip(pts[1:], angs))
         mid.append((pts, random.choice([1, -1]) * random.uniform(*MID_AMP)))
 
-    anchors = [p for pts, _ in main + mid for p in pts]
+    soft = []
+    for _ in range(SOFT_COUNT):
+        pts = walk(random.random(), random.random(), random.uniform(0, 2 * np.pi),
+                   random.uniform(*SOFT_LENGTH), 0.02, JITTER * 0.5)
+        soft.append((pts, random.choice([1, -1]) * random.uniform(*SOFT_AMP)))
+
     for _ in range(SMALL_COUNT):
+        s_ang = random.uniform(0, 2 * np.pi)
         if random.random() < SMALL_CLUSTER:
-            ax, ay = random.choice(anchors)
+            (ax, ay), a = random.choice(anchors)
             sx, sy = ax + random.gauss(0, 0.04), ay + random.gauss(0, 0.04)
+            if random.random() < SMALL_ALIGN:
+                s_ang = a + random.gauss(0, 0.35) + random.choice([0, np.pi])
         else:
             sx, sy = random.random(), random.random()
-        pts = walk(sx, sy, random.uniform(0, 2 * np.pi), random.uniform(*SMALL_LENGTH), 0.006, JITTER * 1.25)
+        pts = walk(sx, sy, s_ang, random.uniform(*SMALL_LENGTH), 0.006, JITTER)
         small.append((pts, random.choice([1, -1]) * random.uniform(*SMALL_AMP)))
 
-    h = (crease_field(n, main, MAIN_WIDTH) + crease_field(n, mid, MID_WIDTH)
+    h = (crease_field(n, main, MAIN_WIDTH) + crease_field(n, twins, SMALL_WIDTH)
+         + crease_field(n, mid, MID_WIDTH) + crease_field(n, soft, SOFT_WIDTH, PROFILE_SOFT)
          + crease_field(n, small, SMALL_WIDTH))
-    h += (noise(n, 2, seed + 30) - 0.5) * BULGE
+    h += (noise(n, 1.5, seed + 30) - 0.5) * BULGE
     h += (noise(n, 7, seed + 40) - 0.5) * BULGE_FINE
 
     g = rng.normal(0, 1, (n, n))
