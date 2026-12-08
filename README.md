@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [gesso](expressions/gesso/) | ジェッソの塗り跡（ストロークの重なり＋下地。手描きパス指定可） | 未 |
 
 ## 新しい表現を追加するとき
 
