@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+*.sbs.bak
+.DS_Store
