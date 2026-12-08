@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ | 未 |
+| [ink_splat](expressions/ink_splat/) | Splatoon 風 2D インク（飛沫線・ちぎれ滴・ボロノイの膜）※ Houdini（`build_houdini.py`） | 未 |
 
 ## 新しい表現を追加するとき
 
