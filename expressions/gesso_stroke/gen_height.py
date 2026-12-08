@@ -11,12 +11,11 @@ gen_height.py — ジェッソの塗り跡の height を Python で生成する�
 しくみ:
   1. 下地: 薄く塗ったジェッソのちりめん状のシワ（尖った尾根のノイズを数段重ねて歪ませる）
   2. ストロークの経路: 斜めに進みながら輪を描いて折り返す（トロコイド）＋ゆらぎ
-  3. 経路に沿って刷毛を少しずつ押し付けていく（スタンプ）。断面は
-       ・中央の平らな台地（厚み）
-       ・両端に押し出された土手（カーブの外側ほど高い）
-       ・進行方向に沿った刷毛の筋（毛の位置は1本のストロークで固定、塗り進むほど絵の具が減って筋が強くなる）
-       ・縁のガタつき
-  4. 輪が自分に重なる所は、下の絵の具を巻き込んで厚くなる（古い height を一部残して上に積む）
+  3. 刷毛が絵の具を押し広げる簡易シミュレーション（形を描き込むのではなく、絵の具を動かす）
+       ・刷毛の底より上の絵の具はすくい取る → 古い塗りの上を通ると押しのけて盛り上がる
+       ・刷毛に含んだ絵の具を低い所へ塗り残す（足りなくなると後半がかすれる）
+       ・すくった分は左右（なだらかな土手）と前（曲がり角や持ち上げで塊）へ押し出す
+       ・刷毛の底の凹凸がすくい跡の筋になる。最後に絵の具をわずかにだれさせる
 """
 import argparse
 import math
@@ -37,18 +36,26 @@ LOOP_RY = 0.125               # 輪の大きさ（進む向きと直交。大き
 LOOP_TILT = 0.45              # 輪の前のめり（上側ほど前へずれる）
 PATH_WOBBLE = 0.012           # 経路の手ぶれ
 
-# --- 刷毛と絵の具 ---
-BRUSH_WIDTH = 0.11            # ストロークの幅
+# --- 刷毛と絵の具（刷毛が絵の具を押し広げる簡易シミュレーション）---
+SIM_RES = 640                 # ストロークを計算する解像度（大きいほど細かいが遅い）
+BRUSH_WIDTH = 0.11            # 刷毛の幅
 WIDTH_VAR = 0.12              # 幅のゆらぎ
-THICKNESS = 1.0               # 絵の具の厚み（台地の高さ）
-THICKNESS_FADE = 0.45         # 塗り進むほど薄くなる割合
-EDGE_RIDGE = 0.55             # 両端の土手の高さ
-EDGE_RIDGE_OUTER = 0.6        # カーブの外側の土手をどれだけ高くするか
-BRISTLE_COUNT = 40            # 刷毛の毛の数（筋の本数）
-BRISTLE_DEPTH = 0.05          # 筋の深さ（塗り始め）
-BRISTLE_DRY = 0.14            # 塗り進むほど筋が強くなる量
-EDGE_RAGGED = 0.07            # 縁のガタつき
-OVERLAP_KEEP = 0.45           # 重なったとき下の絵の具を残す割合（厚く盛り上がる）
+BRUSH_CONTACT = 0.35          # 刷毛が面に触れている長さ（幅に対する比）
+EDGE_RAGGED = 0.08            # 刷毛の左右の端のガタつき
+THICKNESS = 1.0               # 刷毛が塗り残す厚み
+THICKNESS_FADE = 0.35         # 塗り進むほど薄くなる割合
+BRUSH_CURVE = 0.8             # 刷毛の端ほど持ち上がる量（断面の丸み）
+PAINT_LOAD = 1.3              # 刷毛に含ませる絵の具の量（足りなくなると後半がかすれる）
+SCRAPE = 0.55                 # 刷毛より上の絵の具をすくい取る割合（1回の押し付けあたり）
+DEPOSIT = 0.35                # 低い所へ塗り残す速さ
+PUSH_SIDE = 0.55              # すくった絵の具を横へ押し出す割合（なだらかな土手）
+PUSH_FRONT = 0.3              # 刷毛の前へ押し出す割合（曲がり角・持ち上げで塊になる）
+BRISTLE_COUNT = 16            # 刷毛の毛のまとまり（すくい跡の筋の本数）
+BRISTLE_DEPTH = 0.16          # すくい跡の深さ
+SLUMP = 2.0                   # 絵の具のだれ（ぼかしの強さ、SIM_RES の px）
+RIDE = 0.55                   # 古い塗りの上では、刷毛がその分だけ乗り上げる（重なりが厚くなる）
+PRESSURE_VAR = 0.35           # 押し付ける力のムラ（厚みのムラ）
+SQUEEZE = 0.06                # 押し付けるたびに中央の絵の具を縁へ絞り出す割合（縁の盛り上がり）
 
 # --- 下地 ---
 GROUND_AMP = 0.2              # 下地のシワの高さ
@@ -56,7 +63,7 @@ GROUND_SCALE = 26.0           # シワの細かさ
 GROUND_WARP = 0.6             # シワの歪み
 GROUND_BUMPS = 0.05           # なだらかな凹凸
 
-SMOOTH = 1.1                  # 最後に掛けるぼかし（px、1024 基準）
+SMOOTH = 0.6                  # 最後に掛けるぼかし（px、1024 基準）
 
 
 # ------------------------------------------------------------------
@@ -141,106 +148,132 @@ def stroke_path(n, seed):
 
 
 # ------------------------------------------------------------------
-# ストローク: 刷毛を経路に沿って押し付けていく
+# ストローク: 刷毛が絵の具を押し広げる簡易シミュレーション
 # ------------------------------------------------------------------
-def paint_stroke(h, n, seed):
+def paint_sim(S, seed):
+    """SIM_RES の解像度で、刷毛を経路に沿って押し付けていく。
+    1回の押し付けごとに
+      1) 刷毛の底より上にある絵の具をすくい取る（古い塗りの上を通ると、ここで押しのける）
+      2) 刷毛に含んだ絵の具を、底より低い所へ塗り残す
+      3) すくった分の一部を左右へ押し出し（土手）、一部を刷毛の前へ押し出す（塊）、残りは刷毛に戻る
+    最後に絵の具をわずかにだれさせる。"""
     rng = np.random.default_rng(seed + 200)
-    pts, tt = stroke_path(n, seed)
+    pts, tt = stroke_path(S, seed)
+    pts, tt = pts[::2], tt[::2]                   # 約 1.4px おき
     k = len(pts)
     tang = np.gradient(pts, axis=0)
     tang /= np.linalg.norm(tang, axis=1, keepdims=True) + 1e-9
-    nrm = np.stack([-tang[:, 1], tang[:, 0]], 1)
-    # 曲がり（符号付き）: 外側の土手を高くする
-    dtan = np.gradient(tang, axis=0)
-    curv = tang[:, 0] * dtan[:, 1] - tang[:, 1] * dtan[:, 0]
-    curv = ndi.gaussian_filter1d(curv, 25)
-    kappa = curv / 0.7                       # 1px あたりの曲率 (stamp 間隔 0.7px)
-    curv = np.clip(curv / (np.abs(curv).max() + 1e-9), -1, 1)
+    tang = ndi.gaussian_filter1d(tang, 2, axis=0)
+    tang /= np.linalg.norm(tang, axis=1, keepdims=True) + 1e-9
 
-    half = BRUSH_WIDTH * n * 0.5
-    width = half * (1 + (noise1d(k, 14, seed + 201) - 0.5) * 2 * WIDTH_VAR)
-    thick = THICKNESS * (1 - THICKNESS_FADE * tt) * (0.85 + 0.3 * noise1d(k, 20, seed + 202))
-    # 刷毛の毛: 横方向の位置 -1..1 に固定の凹凸 (1本のストロークの間は同じ毛)
-    sv = np.linspace(-1.2, 1.2, 1201)
-    bristle = np.zeros_like(sv)
-    for _ in range(BRISTLE_COUNT):
-        c = rng.uniform(-0.95, 0.95)
-        w = rng.uniform(0.02, 0.07)
-        bristle += rng.uniform(-1, 1) * np.exp(-((sv - c) / w) ** 2)
-    bristle /= np.abs(bristle).max() + 1e-9
-    bristle2 = np.zeros_like(sv)          # 途中で毛先が入れ替わる分
-    for _ in range(BRISTLE_COUNT):
-        c = rng.uniform(-0.95, 0.95)
-        w = rng.uniform(0.015, 0.05)
-        bristle2 += rng.uniform(-1, 1) * np.exp(-((sv - c) / w) ** 2)
-    bristle2 /= np.abs(bristle2).max() + 1e-9
-    swap = noise1d(k, 6, seed + 203)
-    rag_l = (noise1d(k, 160, seed + 204) - 0.5) * 2
-    rag_r = (noise1d(k, 160, seed + 205) - 0.5) * 2
+    half = BRUSH_WIDTH * S * 0.5 * (1 + (noise1d(k, 14, seed + 201) - 0.5) * 2 * WIDTH_VAR)
+    level = THICKNESS * (1 - THICKNESS_FADE * tt) * (
+        1 + PRESSURE_VAR * ((noise1d(k, 18, seed + 202) - 0.5) * 1.4 + (noise1d(k, 70, seed + 206) - 0.5) * 0.8))
+    rag_l = 1 + (noise1d(k, 90, seed + 204) - 0.5) * 2 * EDGE_RAGGED
+    rag_r = 1 + (noise1d(k, 90, seed + 205) - 0.5) * 2 * EDGE_RAGGED
 
-    owner = np.full((n, n), -10 ** 9, dtype=np.int64)
-    base = np.zeros((n, n))
-    over = np.zeros((n, n))                  # ストロークの範囲 (mask)
-    REUSE = int(3 * half / 0.7)              # この stamp 数より古い所に重なったら「重なり」
-    vs = np.linspace(-1.18, 1.18, int(half * 2.36 / 0.45) + 1)   # 横方向のサンプル (0.45px おき)
-    us = np.array([-0.45, 0.0, 0.45])
-    U, V = np.meshgrid(us, vs)
-    U, V = U.ravel(), V.ravel()
+    # 刷毛の毛のまとまり: 横位置 -1..1 ごとの底の凹凸（1本のストロークで固定、少しずつ入れ替わる）
+    sv = np.linspace(-1.3, 1.3, 1301)
+    def bristles(seed_):
+        r_ = np.random.default_rng(seed_)
+        b = np.zeros_like(sv)
+        for _ in range(BRISTLE_COUNT):
+            b += r_.uniform(-1, 1) * np.exp(-((sv - r_.uniform(-1, 1)) / r_.uniform(0.04, 0.12)) ** 2)
+        return b / (np.abs(b).max() + 1e-9)
+    br_a, br_b = bristles(seed + 210), bristles(seed + 211)
+    swap = noise1d(k, 5, seed + 203)
+
+    H = np.zeros((S, S))
+    owner = np.full((S, S), -10 ** 9, dtype=np.int64)   # 最後にその画素を塗った押し付けの番号
+    reuse = int(2.5 * half.mean() / 1.4)                # これより前の塗りを「古い塗り」とみなす
+    path_len = k * 1.4
+    load = PAINT_LOAD * path_len * 2 * half.mean() * THICKNESS * 0.8
+    R = int(half.max() * 1.45) + 4
     for i in range(k):
-        wv = width[i]
-        # 縁のガタつき: 左右の端をそれぞれ揺らす
-        edge = np.where(V < 0, 1 + EDGE_RAGGED * rag_l[i], 1 + EDGE_RAGGED * rag_r[i])
-        s = V / edge
-        a = np.abs(s)
-        px = pts[i, 0] + tang[i, 0] * U + nrm[i, 0] * V * wv
-        py = pts[i, 1] + tang[i, 1] * U + nrm[i, 1] * V * wv
-        ix = np.rint(px).astype(int)
-        iy = np.rint(py).astype(int)
-        ok = (ix >= 0) & (ix < n) & (iy >= 0) & (iy < n)
-        if not ok.any():
+        cx, cy = pts[i]
+        x0, x1 = int(cx) - R, int(cx) + R + 1
+        y0, y1 = int(cy) - R, int(cy) + R + 1
+        if x1 <= 0 or y1 <= 0 or x0 >= S or y0 >= S:
             continue
-        # 断面
-        plate = thick[i] * np.sqrt(np.clip(1.0 - a ** 6, 0, 1)) * (1 - 0.1 * a ** 2)
-        side = np.sign(s) * np.sign(curv[i])                # +1 = カーブの外側
-        ridge_amp = EDGE_RIDGE * thick[i] * (1 + EDGE_RIDGE_OUTER * side * abs(curv[i]))
-        ridge = ridge_amp * np.exp(-((a - 0.86) / 0.13) ** 2)
-        drift = 0.04 * math.sin(tt[i] * 37.0) + 0.03 * (swap[i] - 0.5)
-        bi = np.clip(((s + drift + 1.2) / 2.4 * 1200).astype(int), 0, 1200)
-        br = bristle[bi] * (1 - swap[i]) + bristle2[bi] * swap[i]
-        bdepth = (BRISTLE_DEPTH + BRISTLE_DRY * tt[i]) * thick[i]
-        groove = br * bdepth * np.clip((1.0 - a) / 0.25, 0, 1)
-        prof = plate + ridge + groove
-        inside = a < 1.0
-        # 急カーブの内側で、回転中心を越えて裏返るサンプルは捨てる (扇状の乱れ防止)
-        lat = V * wv * np.sign(kappa[i])
-        ok &= lat < 0.92 / max(abs(kappa[i]), 1e-6)
-        ix, iy, inside, prof, ridge = ix[ok], iy[ok], inside[ok], prof[ok], ridge[ok]
-        # 重なり: 少し前の自分ではなく、古い絵の具の上に来たら下を残して積む
-        # 古いほど (経路上で離れているほど) 下の絵の具として扱う。段差が出ないよう連続的に
-        age = i - owner[iy, ix]
-        wold = np.clip((age - REUSE) / REUSE, 0.0, 1.0)
-        base[iy, ix] = base[iy, ix] * (1 - wold) + h[iy, ix] * wold
-        # 縁に近いほど下の絵の具をそのまま残す (重なりの縁に溝や崖ができないように)
-        a_ok = np.abs(s[ok]) if np.ndim(s) else s
-        edge_t = np.clip((a_ok - 0.6) / 0.4, 0.0, 1.0) ** 2
-        keep = OVERLAP_KEEP + (1.0 - OVERLAP_KEEP) * edge_t
-        bnew = np.where(inside, base[iy, ix] * keep + prof, h[iy, ix] + ridge * 0.6)
-        h[iy, ix] = np.where(inside, bnew, np.maximum(h[iy, ix], bnew))
-        owner[iy[inside], ix[inside]] = i
-        over[iy[inside], ix[inside]] = 1.0
-    # 細かい穴埋め (サンプルの隙間)
-    over = ndi.binary_closing(over > 0.5, iterations=2).astype(float)
-    return h, over
+        X0, X1, Y0, Y1 = max(x0, 0), min(x1, S), max(y0, 0), min(y1, S)
+        yy, xx = np.mgrid[Y0:Y1, X0:X1].astype(float)
+        dx, dy = xx - cx, yy - cy
+        tx, ty = tang[i]
+        u = dx * tx + dy * ty                     # 進む向き
+        v = -dx * ty + dy * tx                    # 横
+        hw = half[i] * np.where(v < 0, rag_l[i], rag_r[i])
+        av = np.abs(v) / hw
+        contact = BRUSH_CONTACT * half[i]
+        # 毛先は中央が先に出て端が遅れる弓なり（重なりの前縁が直線の段にならない）
+        ub = u + contact * 0.9 * np.clip(av, 0, 1.2) ** 2
+        fu = np.clip(1 - (ub / contact) ** 2, 0, 1)
+        fv = np.clip((1.0 - av) / 0.35, 0, 1)
+        F = fu * fv                               # 刷毛が触れている重み
+        if F.max() <= 0:
+            continue
+        bi = np.clip(((v / hw + 1.3) / 2.6 * 1300).astype(int), 0, 1300)
+        br = br_a[bi] * (1 - swap[i]) + br_b[bi] * swap[i]
+        sub = H[Y0:Y1, X0:X1]
+        # 古い塗りの上では乗り上げる（刷毛の底 = 塗り残す厚み + 下の絵の具の一部）
+        age = i - owner[Y0:Y1, X0:X1]
+        old_w = np.clip((age - reuse) / reuse, 0.0, 1.0)
+        ride = RIDE * ndi.uniform_filter(sub * old_w, 5)
+        lev = level[i] * (1 + BRUSH_CURVE * av ** 2 + BRISTLE_DEPTH * br) + ride
+        # 1) すくい取る
+        ex = np.maximum(sub - lev, 0) * F * SCRAPE
+        sub -= ex
+        take = ex.sum()
+        # 1b) 絞り出す: 中央の絵の具を刷毛の縁の内側へ寄せる（押す力が強いほど多い）
+        inner = F * np.clip((0.75 - av) / 0.35, 0, 1)
+        mv = sub * inner * SQUEEZE * (level[i] / THICKNESS)
+        lip = np.exp(-((av - 0.97) / 0.09) ** 2) * fu
+        if lip.sum() > 0 and mv.sum() > 0:
+            sub -= mv
+            sub += lip / lip.sum() * mv.sum()
+        # 2) 塗り残す
+        need = np.maximum(lev - sub, 0) * F * DEPOSIT
+        tn = need.sum()
+        if tn > 0 and load > 0:
+            g = min(load, tn) / tn
+            sub += need * g
+            load -= tn * g
+        # 3) 押し出す
+        if take > 0:
+            side = np.exp(-((av - 1.05) / 0.16) ** 2) * np.clip(1 - (ub / (contact * 1.6)) ** 2, 0, 1)
+            front = np.exp(-((ub - contact * 1.15) / (contact * 0.7)) ** 2) * np.clip(1 - av, 0, 1)
+            if side.sum() > 0:
+                sub += side / side.sum() * take * PUSH_SIDE
+            if front.sum() > 0:
+                sub += front / front.sum() * take * PUSH_FRONT
+            load += take * (1 - PUSH_SIDE - PUSH_FRONT)
+        H[Y0:Y1, X0:X1] = sub
+        ow = owner[Y0:Y1, X0:X1]
+        ow[F > 0.05] = i
+        if i % 400 == 399:
+            H = ndi.gaussian_filter(H, SLUMP * 0.35)
+    # 持ち上げた所に残りの絵の具が塊で残る
+    if load > 0 and 0 <= pts[-1][0] < S and 0 <= pts[-1][1] < S:
+        yy, xx = np.mgrid[0:S, 0:S]
+        blob = np.exp(-((xx - pts[-1][0]) ** 2 + (yy - pts[-1][1]) ** 2) / (2 * (half[-1] * 0.5) ** 2))
+        H += blob / blob.sum() * min(load, path_len * half.mean() * 0.05)
+    H = ndi.gaussian_filter(H, SLUMP)
+    return H
 
 
 def generate(n, seed):
-    h = ground(n, seed)
-    h, mask = paint_stroke(h, n, seed)
-    s = SMOOTH * n / 1024
-    h = ndi.gaussian_filter(h, s)
+    S = min(SIM_RES, n)
+    stroke = paint_sim(S, seed)
+    if S != n:
+        stroke = ndi.zoom(stroke, n / S, order=3)[:n, :n]
+    stroke = np.maximum(stroke, 0)
+    mask = np.clip(stroke / (THICKNESS * 0.15), 0, 1)
+    # 下地はストロークの下に隠れる
+    g = ground(n, seed)
+    h = g * (1 - 0.92 * mask) + stroke
+    h = ndi.gaussian_filter(h, SMOOTH * n / 1024)
     # 絵の具表面の細かい肌理
-    h += (noise(n, 180, seed + 300) - 0.5) * 0.012 * (0.4 + mask)
-    mask = ndi.gaussian_filter(mask, 1.2 * n / 1024)
+    h += (noise(n, 180, seed + 300) - 0.5) * 0.01 * (0.4 + mask)
+    mask = ndi.gaussian_filter(mask, 1.0 * n / 1024)
     return h, mask
 
 
@@ -253,16 +286,16 @@ def to_unit(h):
 
 def shade(h, strength=1.0):
     n = h.shape[0]
-    gy, gx = np.gradient(h * n / 100 * 2.2 * strength)
+    gy, gx = np.gradient(h * n / 100 * 1.1 * strength)
     nrm = np.dstack([-gx, gy, np.ones_like(h)])
     nrm /= np.linalg.norm(nrm, axis=2, keepdims=True)
     L = np.array([-0.55, 0.55, 0.63]); L /= np.linalg.norm(L)
     H = L + [0, 0, 1]; H /= np.linalg.norm(H)
-    d = np.clip(nrm @ L, 0, 1)
+    d = np.clip((nrm @ L + 0.35) / 1.35, 0, 1)      # 回り込みのある柔らかい光
     spec = np.clip(nrm @ H, 0, 1) ** 40
     # 凹みに溜まる影 (簡易 AO)
     ao = np.clip(1 - (ndi.gaussian_filter(h, 6 * n / 1024) - h) * 4.0, 0.6, 1)
-    col = np.array([0.93, 0.93, 0.92]) * (0.42 + 0.62 * d[..., None]) * ao[..., None] + spec[..., None] * 0.06
+    col = np.array([0.94, 0.94, 0.935]) * (0.5 + 0.55 * d[..., None]) * ao[..., None] + spec[..., None] * 0.05
     return np.clip(col, 0, 1), nrm
 
 
