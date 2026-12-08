@@ -1,0 +1,24 @@
+/* ROAST EDGE — color tokens */
+:root {
+  --re-blue: #4C2AE1;
+  --re-green: #00E5A0;
+  --re-red: #EA4868;
+  --re-button-text: #FFFFFF;
+  --re-selected-text: #080C10;
+}
+[data-theme="dark"] {
+  --re-background: #080C10;
+  --re-surface: #1C222A;
+  --re-boundary: #424B57;
+  --re-secondary-text: #828C99;
+  --re-primary-text: #FFFFFF;
+
+}
+[data-theme="light"] {
+  --re-background: #F0F4F6;
+  --re-surface: #C9D1DB;
+  --re-boundary: #959DA8;
+  --re-secondary-text: #525D6B;
+  --re-primary-text: #080C10;
+
+}
