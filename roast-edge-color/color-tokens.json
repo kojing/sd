@@ -1,0 +1,92 @@
+{
+  "name": "ROAST EDGE",
+  "themes": {
+    "dark": {
+      "background": {
+        "id": "D1",
+        "hex": "#080C10",
+        "lightness": 3.2
+      },
+      "surface": {
+        "id": "D2",
+        "hex": "#1C222A",
+        "lightness": 13.0
+      },
+      "boundary": {
+        "id": "D3",
+        "hex": "#424B57",
+        "lightness": 31.5
+      },
+      "secondaryText": {
+        "id": "D4",
+        "hex": "#828C99",
+        "lightness": 57.8
+      },
+      "primaryText": {
+        "id": "D5",
+        "hex": "#FFFFFF",
+        "lightness": 100.0
+      }
+    },
+    "light": {
+      "background": {
+        "id": "L1",
+        "hex": "#F0F4F6",
+        "lightness": 95.9
+      },
+      "surface": {
+        "id": "L2",
+        "hex": "#C9D1DB",
+        "lightness": 83.5
+      },
+      "boundary": {
+        "id": "L3",
+        "hex": "#959DA8",
+        "lightness": 64.4
+      },
+      "secondaryText": {
+        "id": "L4",
+        "hex": "#525D6B",
+        "lightness": 39.0
+      },
+      "primaryText": {
+        "id": "L5",
+        "hex": "#080C10",
+        "lightness": 3.2
+      }
+    }
+  },
+  "chromatic": {
+    "blue": {
+      "hex": "#4C2AE1",
+      "lightness": 35.3,
+      "role": "非選択ボタン・装飾"
+    },
+    "green": {
+      "hex": "#00E5A0",
+      "lightness": 81.1,
+      "role": "選択・フォーカス専用"
+    },
+    "red": {
+      "hex": "#EA4868",
+      "lightness": 55.2,
+      "role": "装飾専用"
+    }
+  },
+  "areaPercent": {
+    "base": 51,
+    "contrast": 19,
+    "intermediate": 8,
+    "blue": 12,
+    "green": 7,
+    "red": 3
+  },
+  "areaStatus": {
+    "green": "confirmed",
+    "others": "guideline"
+  },
+  "buttonText": {
+    "unselected": "#FFFFFF",
+    "selected": "#080C10"
+  }
+}
