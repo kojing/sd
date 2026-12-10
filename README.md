@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [brush_streak](expressions/brush_streak/) | 黒地に白い絵の具の筆跡（毛の筋・かすれ・塗りだまり、alpha 付き。手描きパス指定可） | 未 |
 
 ## 新しい表現を追加するとき
 
