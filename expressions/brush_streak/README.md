@@ -1,58 +1,71 @@
 # brush_streak
 
-Brush strokes of white paint laid over black: bristle streaks, dry-brush breakup, paint buildup at the start of a stroke, and paint pushed out sideways along the edges.
+黒地にのせた白い絵の具の筆跡。毛の溝・かすれ・塗りだまり・縁の張り出し。
 
 ![preview](preview.png)
 
-From left: base color (composited on black), height, alpha. This is the `gen_height.py` preview.
+左から basecolor（黒地に合成）、height、alpha（`gen_height.py` のプレビュー）。
 
-## Workflow
+![single](preview_single.png)
 
-1. `python gen_height.py --seed 2` (automatic layout)
-   or `python gen_height.py --path strokes_sample.json` (hand-specified strokes)
-   → `height_<name>.png` / `alpha_<name>.png` (16-bit)
-2. Run `build_sd.py` in SD's Python Editor (set `NAME` to match) → a graph that outputs normal / basecolor / opacity
+1本だけ（`single_sample.json`）。
 
-Intended for UI assets: no tiling, everything in a single texture. The seed 2 outputs are included.
+## 流れ
 
-## Hand-specified strokes
+1. `python gen_height.py --seed 2`（自動レイアウト）
+   または `python gen_height.py --path single_sample.json`（手描き指定）
+   → `height_<名前>.png` / `alpha_<名前>.png`（16bit）
+2. SD の Python Editor で `build_sd.py`（`NAME` を合わせる）を Run → normal / basecolor / opacity を出すグラフ
+
+UI 素材向けに、タイリングなし・1枚完結の想定。seed 2 の出力は同梱。
+
+## 手描きストロークの指定
 
 ```json
-{"strokes": [{"points": [[0.12,0.72],[0.45,0.5],[0.85,0.25]],
-              "width": 0.2, "load": 1.1, "dry_in": 0.0, "dry_out": 0.35, "blob": 1.0}]}
+{"strokes": [{"points": [[0.14,0.64],[0.5,0.47],[0.96,0.27]],
+              "width": 0.26, "load": 1.0, "dry_in": 0.0, "dry_out": 0.4, "blob": 1.0, "blob_side": -1}]}
 ```
 
-| Key | Meaning |
+| キー | 意味 |
 |---|---|
-| `width` | Brush width |
-| `load` | Amount of paint (thickness) |
-| `dry_in` / `dry_out` | Length of the dry breakup at the start / end of the stroke (with `dry_in` at 0, the start is round) |
-| `blob` | Size of the paint buildup at the start (0 for none) |
+| `width` | 筆の幅 |
+| `load` | 絵の具の量（厚み） |
+| `dry_in` / `dry_out` | 描き始め／描き終わりのかすれの長さ（`dry_in` が 0 なら描き始めは丸い） |
+| `blob` | 塗りだまり（片側の縁に押し出された絵の具のロール）の大きさ（0 で無し） |
+| `blob_side` | 塗りだまりが出る側（1 / -1） |
 
-## How it works
+## しくみ
 
-- Each stroke is split into short sections, and each section uses the nearest point on the centerline to get coordinates along and across the stroke
-- Paint is heaviest at the start of a stroke and decreases as it moves along. Where paint runs short, only the high points of the bristle signal survive, so the stroke breaks up into bundled streaks. Edges dry out more easily, and dry areas fan out
-- The bristle streaks don't follow the width wobble; they run almost straight
-- Where the paint is thick, the streaks are smoothed out in bands (creamy smooth areas)
-- Edges occasionally push out to the side like a tongue
-- Within a stroke, the higher value wins; over a different stroke, some of the paint underneath is kept and the new stroke sits on top
-- Thin areas become semi-transparent and pick up the canvas weave
+- ストロークを短い区間に分け、区間ごとに中心線への最近点から「進行位置 t・横位置 v」を求める。
+  最近点の番号は画素単位で飛ぶので、進行方向のずれで補って連続な t にする（これをしないと縞状の段差が出る）
+- 1本の表面は (t, v) のテーブルで作る
+  - 毛の溝：幅に比例した本数を、細く鋭い V 字で刻む。深さは対数正規（ほとんど浅く、ときどき深い）。
+    溝ごとに途中から始まったり消えたり、ゆっくり横に流れたりする
+  - なめらかな帯と太い畝：厚い絵の具で溝が埋まり、なだらかに盛り上がった所
+  - かすれの残り方：数px〜十数pxの束＋進行方向に伸びた抜け。一様分布にならしてあり、かすれ度合い x のとき x の割合が抜ける
+- 描き始めは筆先が細く、すぐに本体の幅へ広がる。片側の縁に絵の具のロール（塗りだまり）が押し出される
+- 絵の具は進むほど減り、足りない所から束になってかすれる。縁は描き始めほどきれいで、進むほどかすれやすい
+- かすれて薄い所は半透明（擦れたグレー）になり、キャンバスの布目を拾う
+- 縁とかすれの境目は 1px ほどでなめらかにする（ジャギー防止）
+- 同じストローク内は高い方、別のストロークの上では下の厚みを一部残して乗る
 
-## Parameters (top of gen_height.py)
+## 調整パラメータ（gen_height.py 冒頭）
 
-| Name | Role |
+| 名前 | 役割 |
 |---|---|
-| `AUTO_*` | Stroke count, angle, spread, length and width for automatic layout |
-| `BRISTLE*` | Depth and fineness of bristle streaks |
-| `SMOOTH` | How much thick areas smooth out the streaks |
-| `EDGE_DRY` / `SPLAY` | How easily edges dry out / how much dry areas fan out |
-| `TONGUE` / `WOBBLE` / `CAP_LEN` | Sideways push-out / width wobble / depth of the rounded start |
-| `OVERLAP_KEEP` | How much of the paint underneath is kept where strokes overlap |
-| `THIN_ALPHA` / `WEAVE` | Thickness below which paint turns semi-transparent / canvas weave |
+| `AUTO_*` | 自動レイアウトの本数・角度・並べる幅・長さ・幅 |
+| `BRISTLE` / `GROOVE_SPACING_PX` | 毛の溝の深さ／間隔 |
+| `BRISTLE_FINE` | 表面の細かいざらつき |
+| `SMOOTH` / `CREAM` | 溝が埋まる度合い／なめらかな太い畝の強さ |
+| `EDGE_DRY` / `SPLAY` | 縁のかすれやすさ／かすれた所の広がり |
+| `TIP_WIDTH` / `TIP_LEN` | 描き始めの筆先の細さ／広がるまでの長さ |
+| `ROLL_LEN` | 塗りだまり（縁のロール）の長さ |
+| `TONGUE` / `WOBBLE` / `CAP_LEN` | 横への張り出し／幅の揺らぎ／描き始めの丸み |
+| `OVERLAP_KEEP` | 重なりで下の厚みを残す量 |
+| `THIN_ALPHA` / `WEAVE` | 半透明になる薄さ／布目 |
 
-## Verification status (under verification on the brush-streak branch)
+## 検証状況（brush-streak ブランチで検証中）
 
-- `gen_height.py`: run and checked (about 10 seconds at 2048px)
-- `build_sd.py`: not yet run in SD
-- Differences from the reference photo: the photo has more creamy smooth areas and broader smooth ridges; the paint buildup at the start is a bigger lump with wrinkles; strokes spread out more widely on both sides
+- `gen_height.py`：実行・確認済み（2048px で数十秒）
+- `build_sd.py`：SD 上では未実行
+- 参考画像との差：写真の方が太い畝の輪郭（なめらかな部分と溝の部分の境目）がくっきりしている、塗りだまりの陰影が強い、かすれ部分にキャンバスの質感がよく出ている
