@@ -41,20 +41,23 @@ AUTO_SPREAD = 0.5              # ストロークを並べる幅（進行方向�
 AUTO_LENGTH = (0.55, 0.85)
 AUTO_WIDTH = (0.14, 0.24)
 
-BRISTLE = 0.14                  # 毛の筋の深さ
-BRISTLE_FREQ = 60               # 筋の細かさ（太い筋）
-BRISTLE_FINE = 0.07             # 細かい筋の深さ
-BRISTLE_FINE_FREQ = 400
+BRISTLE = 0.16                  # 毛の溝の深さ（平均）
+GROOVE_SPACING_PX = 2.6         # 溝の間隔（px, 1024px 基準）
+CREAM = 1.0                     # なめらかな太い畝の強さ
+BRISTLE_FINE = 0.006            # 表面の細かいざらつき
 EDGE_RIDGE = 0.25               # 縁の土手
-EDGE_DRY = 0.35                 # 縁のかすれやすさ（0〜1）
-SPLAY = 0.25                    # かすれた所で筋が広がる量
+EDGE_DRY = 0.5                 # 縁のかすれやすさ（0〜1）
+SPLAY = 0.15                    # かすれた所で筋が広がる量
 WOBBLE = 0.06                   # 幅の揺らぎ
-LUMP = 0.3                      # 厚みのムラ
-SMOOTH = 0.85                    # 厚い所で筋がならされる度合い（0〜1）
+LUMP = 0.15                      # 厚みのムラ
+SMOOTH = 0.6                    # 厚い所で筋がならされる度合い（0〜1）
 CAP_LEN = 0.7                   # 描き始めの丸みの奥行き（1 で半円）
+TIP_WIDTH = 0.45                # 描き始めの筆先の幅（本体に対する比）
+TIP_LEN = 1.6                   # 筆先から本体の幅になるまでの長さ（ブラシ幅の半分×倍率）
+ROLL_LEN = 5.0                  # 塗りだまり（縁のロール）の長さ（同上）
 TONGUE = 0.25                   # 縁から横に張り出す塗りの舌の大きさ
 OVERLAP_KEEP = 0.3              # 重なったとき下の厚みを残す割合
-THIN_ALPHA = 0.25               # この厚み以下は半透明になる
+THIN_ALPHA = 0.45               # この厚み以下は半透明になる
 WEAVE = 0.04                    # 薄い所に出るキャンバスの布目
 CHUNK_LEN = 2.0
 
@@ -120,6 +123,74 @@ def resample(points, n, step_px):
     return np.stack([np.interp(si, s, p[:, 0]), np.interp(si, s, p[:, 1])], 1)
 
 
+
+# ------------------------------------------------------------------
+# 1本のストロークの表面（進行位置 t × 横位置 v のテーブル）
+# ------------------------------------------------------------------
+TT, VV, VR = 768, 2048, 1.6     # テーブルの解像度と v の範囲（-VR〜VR）
+
+
+def stroke_tables(rs, W_px, L_px):
+    """G: 表面の凹凸（毛の溝＋溝の間の盛り上がり＋なめらかな太い畝）
+       K: かすれたときに残る度合い（束になって残る）"""
+    rng = np.random.default_rng(rs)
+    tg = np.linspace(0, 1, TT)[:, None]
+    vg = np.linspace(-VR, VR, VV)[None, :]
+    dv = 2 * VR / (VV - 1)
+    G = np.zeros((TT, VV))
+    # 毛の溝：本数は幅に比例。深さは対数正規（ほとんど浅く、ときどき深い）
+    count = int(2 * W_px / GROOVE_SPACING_PX)
+    for _ in range(count):
+        v0 = rng.uniform(-1.05, 1.05)
+        d = BRISTLE * min(rng.lognormal(-0.3, 0.6), 4.0)
+        w = rng.uniform(0.6, 2.2) / W_px                      # 溝の幅（v 単位）。細く鋭く
+        t0 = 0.0 if rng.random() < 0.6 else rng.uniform(0, 0.6)
+        t1 = 1.0 if rng.random() < 0.6 else rng.uniform(min(t0 + 0.15, 1), 1)
+        slope = rng.normal(0, 0.02)
+        wav_a = rng.uniform(0, 0.01); wav_f = rng.uniform(2, 6); wav_p = rng.uniform(0, 6.3)
+        vc = v0 + slope * (tg - 0.5) + wav_a * np.sin(tg * wav_f * 6.283 + wav_p)   # (TT,1)
+        env = smoothstep(t0, t0 + 0.04, tg) * (1 - smoothstep(t1 - 0.04, t1, tg))
+        lo = int((v0 - 0.06 - w * 3 + VR) / dv); hi = int((v0 + 0.06 + w * 3 + VR) / dv) + 1
+        lo, hi = max(lo, 0), min(hi, VV)
+        x = (vg[:, lo:hi] - vc) / w
+        ax = np.abs(x)
+        prof = -np.clip(1 - ax, 0, 1) ** 1.2 + 0.12 * np.exp(-((ax - 1.8) / 0.8) ** 2)   # 溝＋両脇のわずかな盛り上がり
+        G[:, lo:hi] += d * prof * env
+    # 細かい表面のざらつき（進行方向に伸びる）
+    G += BRISTLE_FINE * ndi.gaussian_filter(rng.normal(0, 1, (TT, VV)), (TT / 60, 0.8)) * 3
+    # なめらかな帯：厚い絵の具で溝が埋まり、太い畝になる
+    ln = ndi.gaussian_filter(rng.normal(0, 1, (TT, VV)), (TT / 8, VV / 20))
+    lane = smoothstep(-0.3, 0.9, ln / (ln.std() + 1e-9))
+    G *= 1 - SMOOTH * lane
+    ridges = np.zeros((TT, VV))
+    for _ in range(rng.integers(2, 5)):
+        v0 = rng.uniform(-0.7, 0.7); w = rng.uniform(0.08, 0.25)
+        a = rng.uniform(0.25, 0.6) * CREAM
+        t0 = rng.uniform(0, 0.4); t1 = rng.uniform(t0 + 0.25, 1.0)
+        env = smoothstep(t0, t0 + 0.1, tg) * (1 - smoothstep(t1 - 0.15, t1, tg))
+        vc = v0 + rng.normal(0, 0.03) * (tg - 0.5) * 4
+        ridges += a * np.exp(-((vg - vc) / w) ** 2) * env
+    rn = ridges / (ridges.max() + 1e-9)
+    G *= 1 - 0.9 * smoothstep(0.15, 0.6, rn)          # 畝の上は溝が埋まる
+    G += ridges * (0.5 + 0.5 * lane)
+    # かすれの残り方：数px〜十数px の束＋溝の盛り上がり
+    bund = ndi.gaussian_filter1d(rng.normal(0, 1, VV), 11 / W_px / dv)
+    bund = bund / (np.abs(bund).max() + 1e-9)
+    bund2 = ndi.gaussian_filter1d(rng.normal(0, 1, VV), 1.5 / W_px / dv)
+    bund2 /= np.abs(bund2).max() + 1e-9
+    K = (0.7 * bund + 0.3 * bund2)[None, :] * 0.5 + 0.5
+    # 進行方向に伸びた抜け（擦れて下地が見える所）
+    blot = ndi.gaussian_filter(rng.normal(0, 1, (TT, VV)), (TT / 25, 8 / W_px / dv))
+    K = K * 0.75 + 0.25 * (blot / (blot.std() + 1e-9) * 0.25 + 0.5)
+    # 一様分布にならす：かすれ度合い x のとき、ちょうど x の割合が抜ける
+    r = np.empty(K.size); r[np.argsort(K, axis=None)] = np.linspace(0, 1, K.size)
+    return G, r.reshape(K.shape)
+
+
+def sample_table(T, ti, vi):
+    return ndi.map_coordinates(T, [ti.ravel(), vi.ravel()], order=1, mode="nearest").reshape(ti.shape)
+
+
 # ------------------------------------------------------------------
 # ストローク
 # ------------------------------------------------------------------
@@ -140,6 +211,9 @@ def paint(n, strokes, seed):
         D = ndi.gaussian_filter1d(np.gradient(P, axis=0), 3, axis=0)
         D /= np.linalg.norm(D, axis=1, keepdims=True) + 1e-9
         wob = 1 + WOBBLE * noise1d(m, m / (W * 3) + 1, rs + 1) + 0.025 * noise1d(m, m / (W * 0.3) + 1, rs + 2)
+        # 描き始めは筆先が細い所から広がる
+        s_all = np.arange(m) * step
+        wob = wob * (TIP_WIDTH + (1 - TIP_WIDTH) * smoothstep(0, W * TIP_LEN, s_all))
         # 縁の張り出し（ところどころ片側に舌のように出る）
         rr = np.random.default_rng(rs + 9)
         tongue_p = np.zeros(m); tongue_m = np.zeros(m)
@@ -147,12 +221,18 @@ def paint(n, strokes, seed):
             c = rr.uniform(0.15, 0.85) * m; wdt = rr.uniform(0.03, 0.08) * m
             prof_t = np.exp(-((np.arange(m) - c) / wdt) ** 2) * rr.uniform(0.5, 1.0) * TONGUE
             (tongue_p if rr.random() < 0.5 else tongue_m)[:] += prof_t
-        sm_t = noise1d(m, m / (W * 2) + 1, rs + 10) * 0.5 + 0.5        # なめらかな区間
+        # 塗りだまり：片側の縁に押し出された絵の具のロール（縁から少しはみ出す）
+        blob_side = st.get("blob_side", 1 if si % 2 else -1)
+        roll_env = blob * smoothstep(W * 0.1, W * 0.6, s_all) * (1 - smoothstep(W * 1.5, W * ROLL_LEN, s_all))
+        roll_env *= 1 + 0.25 * noise1d(m, m / (W * 0.8) + 1, rs + 15)
+        if blob_side > 0:
+            tongue_p += roll_env * 0.18
+        else:
+            tongue_m += roll_env * 0.18
         capn = noise1d(256, 6, rs + 11)
-        laneB = noise1d(8192, 5, rs + 12)                               # 帯状のなめらかさ                                # 描き始めの丸みのいびつさ
-        Bc = noise1d(8192, BRISTLE_FREQ * 2, rs + 3)          # 太い筋
-        Bf = noise1d(8192, BRISTLE_FINE_FREQ * 2, rs + 4)     # 細かい筋
-        Bd = noise1d(8192, BRISTLE_FREQ * 1.2, rs + 5) * 0.7 + noise1d(8192, BRISTLE_FREQ * 4, rs + 8) * 0.3   # かすれの残り方（束になって残る）
+        G, K = stroke_tables(rs + 20, W / step, m)
+        rip = noise1d(512, 40, rs + 14)
+        edge_n = noise1d(m, m / (W * 0.5) + 1, rs + 16)                 # 縁のかすれ具合の揺らぎ                                  # ロールのしわ
         flow = noise1d(m, 4, rs + 6) * 0.03                   # 筋のゆるい流れ
         clen = int(CHUNK_LEN * W / step)
         R = int(W * (1 + SPLAY + WOBBLE + TONGUE + 0.05) + 4)
@@ -175,14 +255,19 @@ def paint(n, strokes, seed):
             ys, xs = np.mgrid[y0:y1, x0:x1]
             dx = xs - P[k, 0]; dy = ys - P[k, 1]
             u = dx * D[k, 0] + dy * D[k, 1]
-            t = k / (m - 1)
+            # 最近点の番号は画素単位で飛ぶので、進行方向のずれ u で補って連続な位置にする
+            kc = np.clip(k + u / step, 0, m - 1)
+            ar = np.arange(m)
+            at = lambda arr: np.interp(kc, ar, arr)
+            t = kc / (m - 1)
             # かすれ度合い（0=たっぷり, 1=完全にかすれ）
             dry_s = (1 - smoothstep(0, dry_in, t)) if dry_in > 0.005 else np.zeros_like(t)
             dry = np.maximum(dry_s, smoothstep(1 - dry_out, 1, t))
             # かすれた所は筋が扇状に広がる
             vraw = (-dx * D[k, 1] + dy * D[k, 0]) / W
-            ext = np.where(vraw > 0, 1 + tongue_p[k], 1 + tongue_m[k])
-            vw = vraw / (wob[k] * ext)
+            ext = np.where(vraw > 0, 1 + at(tongue_p), 1 + at(tongue_m))
+            wk = at(wob)
+            vw = vraw / (wk * ext)
             v = vw / (1 + SPLAY * dry)
             av_w = np.abs(vw)
             cov = av_w <= 1 + SPLAY * dry
@@ -199,35 +284,43 @@ def paint(n, strokes, seed):
             av = np.clip(np.abs(v), 0, 1.5)
             # 毛の筋は幅の揺らぎに引きずられず、ほぼまっすぐ走る
             vb = vraw / (1 + SPLAY * dry)
-            vi = (((vb + flow[k] + 1.5) / 3) * 8191).clip(0, 8191).astype(int)
+            ti = t * (TT - 1)
+            vi = (vb + at(flow) + VR) / (2 * VR) * (VV - 1)
             # 縁ほどかすれやすい
-            dry_e = np.clip(dry + EDGE_DRY * smoothstep(0.75, 1.05, av), 0, 1.2)
-            keep = (Bd[vi] * 0.5 + 0.5) * 0.85 + 0.15 * (Bf[vi] * 0.5 + 0.5)
-            cov &= keep > dry_e * 0.95
+            # 縁ほどかすれやすい（絵の具が多い描き始めほど縁はきれい）
+            edge_k = EDGE_DRY * (0.3 + 0.7 * smoothstep(0.1, 0.5, t))
+            dry_e = np.clip(dry + edge_k * smoothstep(0.7 + 0.15 * at(edge_n), 1.05, av), 0, 1.2)
+            keep = sample_table(K, ti, vi)
+            # 縁とかすれの境目は 1px ほどでなめらかに（ジャギー防止）
+            wgt = np.clip((1 + SPLAY * dry - av_w) * W * wk / 1.2, 0, 1)
+            wgt *= np.clip((keep - dry_e) * 25, 0, 1)
+            cov &= wgt > 0
             if not cov.any():
                 continue
-            amount = load * (1 - 0.45 * t) * (1 - dry_e * 0.75)
-            prof = np.clip(1 - np.minimum(av, 1) ** 3, 0, 1) ** 0.4
-            lane = smoothstep(-0.2, 0.5, laneB[vi])                # なめらかに均された帯
-            smooth = SMOOTH * np.clip(amount * 1.2 - 0.3, 0, 1) * np.clip(0.2 + 0.9 * sm_t[k] * lane + 0.3 * lane, 0, 1)
-            groove = (BRISTLE * Bc[vi] + BRISTLE_FINE * Bf[vi]) * (1 - smooth)
-            ridge = EDGE_RIDGE * np.exp(-((av - 0.88) / 0.1) ** 2) * (1 - dry_e)
+            surf = sample_table(G, ti, vi)
+            amount = load * (1 - 0.4 * t) * (1 - dry_e * 0.85)
+            prof = np.clip(1 - np.minimum(av, 1) ** 2.5, 0, 1) ** 0.35
+            ridge = EDGE_RIDGE * np.exp(-((av - 0.9) / 0.08) ** 2) * (1 - dry_e)
             lump = 1 + LUMP * (lumpmap[y0:y1, x0:x1] - 0.5) * 2
-            # 描き始めの塗りだまり（片側に寄る）
+            # 塗りだまり：縁に沿ったロール。ロールに沿ったしわ（進行方向に伸びる）が入る
             bl = 0
             if blob > 0:
-                side = 0.35 if si % 2 else -0.35
-                bl = blob * np.exp(-(((t - 0.06) / 0.07) ** 2) - ((v - side) / 0.5) ** 2) * 1.5
-            val = np.maximum(amount * prof * lump + groove * amount + ridge + bl, 0.02)
-            al = np.clip(val / THIN_ALPHA, 0, 1)
+                vc = blob_side * 0.78
+                across = np.exp(-((v - vc) / 0.22) ** 2)
+                wr = rip[((v + 1.5) / 3 * 511).clip(0, 511).astype(int)]
+                bl = at(roll_env) * across * (1.2 + 0.35 * wr) * 1.3
+            val = np.maximum(amount * (prof * lump + surf) + ridge + bl, 0.02)
+            # かすれて絵の具が薄い所は半透明（擦れたグレー）
+            al = np.clip((amount * (1 + 0.5 * surf) - 0.04) / THIN_ALPHA, 0, 1)
             sl = (slice(y0, y1), slice(x0, x1))
             hw = h[sl]; aw = alpha[sl]
             # 同じストローク内は高い方を採り、別ストロークの上では下の厚みを一部残して乗る
             ow = owner[sl]
             same = ow == si
             newh = np.where(same, np.maximum(val, hw), val + hw * OVERLAP_KEEP * aw)
-            hw[cov] = newh[cov]
-            aw[cov] = np.maximum(aw[cov], al[cov])
+            wc = wgt[cov]
+            hw[cov] = hw[cov] * (1 - wc) + newh[cov] * wc
+            aw[cov] = np.maximum(aw[cov], al[cov] * wc)
             ow[cov] = si
     return h, alpha
 
@@ -246,7 +339,7 @@ def generate(n, seed, strokes):
     owner = np.full((n, n), -1, dtype=np.int64)
     random.seed(seed)
     h, a = paint(n, strokes, seed)
-    h = ndi.gaussian_filter(h, 1.0 * n / 1024)
+    h = ndi.gaussian_filter(h, 0.5 * n / 1024)
     a = ndi.gaussian_filter(a, 0.6 * n / 1024)
     thin = 1 - np.clip(h / (THIN_ALPHA * 2), 0, 1)
     h = h + WEAVE * weave(n) * thin * a
@@ -257,7 +350,7 @@ def to_unit(h):
     return (h - h.min()) / (h.max() - h.min() + 1e-9)
 
 
-def render(h, a, light=(-0.4, -0.55, 0.73), strength=1.6):
+def render(h, a, light=(-0.3, -0.45, 0.84), strength=1.2):
     n = h.shape[0]
     gy, gx = np.gradient(h * n / 100 * strength)
     nrm = np.dstack([-gx, -gy, np.ones_like(h)])
@@ -266,8 +359,8 @@ def render(h, a, light=(-0.4, -0.55, 0.73), strength=1.6):
     Hv = L + [0, 0, 1]; Hv /= np.linalg.norm(Hv)
     d = np.clip(nrm @ L, 0, 1) / L[2]
     spec = np.clip(nrm @ Hv, 0, 1) ** 40
-    ao = np.clip(1 - (ndi.gaussian_filter(h, 4 * n / 1024) - h) * 1.0, 0.55, 1)
-    c = np.clip((0.42 + 0.5 * d) * ao + spec * 0.2, 0, 1)
+    ao = np.clip(1 - (ndi.gaussian_filter(h, 2 * n / 1024) - h) * 2.0, 0.45, 1)
+    c = np.clip((0.58 + 0.4 * d) * ao + spec * 0.15, 0, 1)
     rgb = np.dstack([c, c, c * 1.0])
     bg = np.full_like(rgb, 0.02)
     return rgb * a[..., None] + bg * (1 - a[..., None]), nrm
