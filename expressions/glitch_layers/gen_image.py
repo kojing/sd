@@ -46,10 +46,15 @@ PALETTE = {
     "teal": "#3f8a86", "teal_dark": "#244a52", "mint": "#86e8c8", "cream": "#f2f0d8",
     "pink": "#f06b7c", "magenta": "#9b3e72", "ink": "#121624",
 }
-ROW_HAIR = 0.25        # 行ごとの細い明暗（横線の質感）
+ROW_HAIR = 0.10        # 行ごとの細い明暗（横線の質感）
+MURA = 0.35            # 面の中のなめらかなムラ（明暗と濃さ）
+MURA_SCALE = 0.25      # ムラの大きさ（画像幅に対する比）。横に伸ばしてある
+MURA_HUE = 0.06        # ムラに混ぜる色の揺らぎ
+SOFT = (0.8, 2.5)      # 塗りの縁と掠れのやわらかさ（縦, 横 px。1024px 基準）
+DRY_SOFT = 2.5         # 掠れの境目のなだらかさ（大きいほどなめらか）
 SHIFT_BANDS = 12       # 横ずれさせる行バンドの数（グリッチ）
 SHIFT_MAX = 0.03       # 横ずれの最大量（幅に対する比）
-GRAIN = 0.02           # 全体の粒子
+GRAIN = 0.008          # 全体の粒子
 
 
 def hex2rgb(h):
@@ -139,7 +144,7 @@ def layer_alpha(H, W, L, rng):
         hair2 = streak_noise(H, W, rng, W * 0.01, 0.4)
         k = 0.6 * hair + 0.4 * hair2
         thr = dry * (1.15 - a)
-        a = a * np.clip((k - thr * 0.8) * 6, 0, 1)
+        a = a * np.clip((k - thr * 0.8) * 6 / DRY_SOFT + 0.5 * (1 - 1 / DRY_SOFT), 0, 1)
     # 4. 垂れ：下端から、段々に細くなる柱がブロック状に垂れる
     dr = L.get("drip", 0.0) * H
     if dr > 1:
@@ -169,6 +174,14 @@ def layer_alpha(H, W, L, rng):
         yb = rng.integers(0, H); hb = int(rng.integers(2, max(3, step * 2)))
         dx = int(rng.normal(0, SHIFT_MAX * W))
         a[yb:yb + hb] = np.roll(a[yb:yb + hb], dx, axis=1)
+    # 縁と掠れをやわらかく
+    sc = W / 1024
+    a = ndi.gaussian_filter(a, (SOFT[0] * sc, SOFT[1] * sc))
+    # なめらかなムラ：濃いところ・薄いところが大きくゆるやかに変わる
+    if MURA > 0:
+        mu = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (MURA_SCALE * W / 8 * 0.25, MURA_SCALE * W / 8))
+        mu = ndi.zoom(mu / (mu.std() + 1e-9), (H / mu.shape[0], W / mu.shape[1]), order=1)[:H, :W]
+        a = a * np.clip(1 - MURA * 0.5 * (1 - np.tanh(mu)) * 0.8, 0, 1)
     # ぼかし（横方向に流れたやわらかい面）
     bx = L.get("blur_x", 0.0) * W
     if bx > 0.5:
@@ -253,16 +266,26 @@ def generate(W, H, seed, spec):
         col = hex2rgb(L["color"])
         # 行ごとの明暗（横線の質感）
         hair = 1 + ROW_HAIR * (streak_noise(H, W, rng, W * 0.03, 0.4) - 0.5)
-        c = np.clip(col[None, None, :] * hair[..., None], 0, 1)
+        # 色のムラ：明るさと色味をなめらかに揺らす（横に伸びた大きな斑）
+        m1 = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (MURA_SCALE * W / 8 * 0.3, MURA_SCALE * W / 8))
+        m1 = ndi.zoom(m1 / (m1.std() + 1e-9), (H / m1.shape[0], W / m1.shape[1]), order=1)[:H, :W]
+        shade = 1 + MURA * 0.35 * np.tanh(m1)
+        tint = np.array([1 + MURA_HUE, 1, 1 - MURA_HUE])
+        c = col[None, None, :] * shade[..., None] * hair[..., None]
+        c = c * (1 + (tint - 1)[None, None, :] * np.tanh(m1)[..., None])
+        c = np.clip(c, 0, 1)
         img = img * (1 - a[..., None]) + c * a[..., None]
-    # 小さなブロック（グリッチのかけら）
+    # 小さなブロック（グリッチのかけら）。少しにじませて浮かないようにする
     for ch in spec.get("chips", []):
         col = hex2rgb(ch["color"])
         x0, y0, x1, y1 = ch["area"]
+        m = np.zeros((H, W))
         for _ in range(ch.get("count", 20)):
             w = int(rng.uniform(0.006, 0.04) * W); h = int(rng.uniform(0.002, 0.008) * H)
             x = int(rng.uniform(x0, x1) * W); y = int(rng.uniform(y0, y1) * H)
-            img[y:y + h, x:x + w] = img[y:y + h, x:x + w] * 0.2 + col * 0.8
+            m[y:y + h, x:x + w] = rng.uniform(0.4, 0.8)
+        m = ndi.gaussian_filter(m, (0.8 * W / 1024, 3.0 * W / 1024))
+        img = img * (1 - m[..., None]) + col * m[..., None]
     img += rng.normal(0, GRAIN, img.shape)
     return np.clip(img, 0, 1)
 
