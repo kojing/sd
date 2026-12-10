@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [glitch_layers](expressions/glitch_layers/) | 横に引きずった塗り重ね（グリッチ風。色画像を Python で生成、レイヤー手指定可） | 未 |
 
 ## 新しい表現を追加するとき
 
