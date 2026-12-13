@@ -46,9 +46,12 @@ PALETTE = {
     "teal": "#3f8a86", "teal_dark": "#244a52", "mint": "#86e8c8", "cream": "#f2f0d8",
     "pink": "#f06b7c", "magenta": "#9b3e72", "ink": "#121624",
 }
-ROW_HAIR = 0.10        # 行ごとの細い明暗（横線の質感）
+ROW_HAIR = 0.10        # 塗り方向に流れる明暗の筋（横に長く、なめらか）
+FLOW_LEN = 0.15        # 筋の長さ（画像幅に対する比）
 MURA = 0.35            # 面の中のなめらかなムラ（明暗と濃さ）
-MURA_SCALE = 0.25      # ムラの大きさ（画像幅に対する比）。横に伸ばしてある
+MURA_SCALE = 0.35      # ムラの大きさ（画像幅に対する比）
+BAND_SMOOTH = 2.0      # 引きずりの長さが行ごとに変わる境目のなめらかさ（px, 1024px 基準）
+MURA_ASPECT = 0.06     # ムラの縦横比（小さいほど塗り方向＝横に伸びる）
 MURA_HUE = 0.06        # ムラに混ぜる色の揺らぎ
 SOFT = (0.8, 2.5)      # 塗りの縁と掠れのやわらかさ（縦, 横 px。1024px 基準）
 DRY_SOFT = 2.5         # 掠れの境目のなだらかさ（大きいほどなめらか）
@@ -74,31 +77,37 @@ def band_noise(n, band_px, rng, lo=0.0, hi=1.0):
 
 
 def streak_noise(H, W, rng, xlen, ylen=0.7):
-    """横に長く伸びたノイズ（0〜1）"""
-    r = rng.normal(0, 1, (H, W))
-    f = ndi.gaussian_filter(r, (ylen, xlen))
+    """横に長く伸びたノイズ（0〜1）。横方向は縮小して作ってから伸ばす（速い）"""
+    k = max(1, int(xlen / 6))
+    w = W // k + 2
+    r = rng.normal(0, 1, (H, w))
+    f = ndi.gaussian_filter(r, (ylen, xlen / k))
+    f = ndi.zoom(f, (1, (W + 0.0) / w), order=1)[:, :W]
+    if f.shape[1] < W:
+        f = np.pad(f, ((0, 0), (0, W - f.shape[1])), mode="edge")
     f /= f.std() + 1e-9
     return 0.5 + 0.5 * np.tanh(f)
 
 
+def _decay_max(m, logd):
+    """out[x] = max_{x'<=x} m[x'] * d^(x-x')  を対数領域の累積最大で一度に求める（行ごとに d が違う）"""
+    x = np.arange(m.shape[1])[None, :]
+    with np.errstate(divide="ignore"):
+        lm = np.log(np.maximum(m, 1e-12))
+    acc = np.maximum.accumulate(lm - x * logd[:, None], axis=1)
+    return np.exp(np.minimum(acc + x * logd[:, None], 0.0))
+
+
 def drag(mask, decay_rows, direction):
     """行ごとの減衰率で、マスクを横方向に引きずる（右=1, 左=-1）"""
-    m = mask if direction > 0 else mask[:, ::-1]
-    out = np.empty_like(m)
-    cur = np.zeros(m.shape[0])
-    for x in range(m.shape[1]):
-        cur = np.maximum(m[:, x], cur * decay_rows)
-        out[:, x] = cur
-    return out if direction > 0 else out[:, ::-1]
+    logd = np.log(np.clip(decay_rows, 1e-9, 1.0))
+    if direction > 0:
+        return _decay_max(mask, logd)
+    return _decay_max(mask[:, ::-1], logd)[:, ::-1]
 
 
 def drip_down(mask, decay_cols):
-    out = np.empty_like(mask)
-    cur = np.zeros(mask.shape[1])
-    for y in range(mask.shape[0]):
-        cur = np.maximum(mask[y], cur * decay_cols)
-        out[y] = cur
-    return out
+    return _decay_max(mask.T, np.log(np.clip(decay_cols, 1e-9, 1.0))).T
 
 
 def layer_alpha(H, W, L, rng):
@@ -127,21 +136,22 @@ def layer_alpha(H, W, L, rng):
     # 2. 横の引きずり
     sm = L.get("smear", 0.2) * W
     if sm > 1:
-        lens = band_noise(H, max(2, step * 0.7), rng, 0.0, 1.0) ** 2 * sm + 1
+        # 行バンドの境目をなめらかに（隣の行とのつながり）
+        lens = ndi.gaussian_filter1d(band_noise(H, max(2, step * 0.7), rng, 0.0, 1.0), BAND_SMOOTH * W / 1024) ** 2 * sm + 1
         dec = np.exp(-1.0 / lens)
         dirn = L.get("smear_dir", 0)
-        sn = streak_noise(H, W, rng, W * 0.02)
+        sn = streak_noise(H, W, rng, W * 0.1, 1.0)
         src = a * (0.6 + 0.4 * sn)
         if dirn >= 0:
             a = np.maximum(a, drag(src, dec, 1) * 0.95)
         if dirn <= 0:
-            lens2 = band_noise(H, max(2, step * 0.7), rng, 0.0, 1.0) ** 2 * sm + 1
+            lens2 = ndi.gaussian_filter1d(band_noise(H, max(2, step * 0.7), rng, 0.0, 1.0), BAND_SMOOTH * W / 1024) ** 2 * sm + 1
             a = np.maximum(a, drag(src, np.exp(-1.0 / lens2), -1) * 0.95)
     # 3. 掠れ：横に長い細線ノイズで抜く（引きずった部分ほど抜けやすい）
     dry = L.get("dry", 0.3)
     if dry > 0:
         hair = streak_noise(H, W, rng, W * 0.06, 0.5)
-        hair2 = streak_noise(H, W, rng, W * 0.01, 0.4)
+        hair2 = streak_noise(H, W, rng, W * 0.035, 0.5)
         k = 0.6 * hair + 0.4 * hair2
         thr = dry * (1.15 - a)
         a = a * np.clip((k - thr * 0.8) * 6 / DRY_SOFT + 0.5 * (1 - 1 / DRY_SOFT), 0, 1)
@@ -179,7 +189,7 @@ def layer_alpha(H, W, L, rng):
     a = ndi.gaussian_filter(a, (SOFT[0] * sc, SOFT[1] * sc))
     # なめらかなムラ：濃いところ・薄いところが大きくゆるやかに変わる
     if MURA > 0:
-        mu = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (MURA_SCALE * W / 8 * 0.25, MURA_SCALE * W / 8))
+        mu = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (max(MURA_SCALE * W / 8 * MURA_ASPECT, 0.5), MURA_SCALE * W / 8))
         mu = ndi.zoom(mu / (mu.std() + 1e-9), (H / mu.shape[0], W / mu.shape[1]), order=1)[:H, :W]
         a = a * np.clip(1 - MURA * 0.5 * (1 - np.tanh(mu)) * 0.8, 0, 1)
     # ぼかし（横方向に流れたやわらかい面）
@@ -265,9 +275,9 @@ def generate(W, H, seed, spec):
         a = layer_alpha(H, W, L, rng)
         col = hex2rgb(L["color"])
         # 行ごとの明暗（横線の質感）
-        hair = 1 + ROW_HAIR * (streak_noise(H, W, rng, W * 0.03, 0.4) - 0.5)
+        hair = 1 + ROW_HAIR * np.tanh((streak_noise(H, W, rng, W * FLOW_LEN, 1.2 * W / 1024) - 0.5) * 3)
         # 色のムラ：明るさと色味をなめらかに揺らす（横に伸びた大きな斑）
-        m1 = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (MURA_SCALE * W / 8 * 0.3, MURA_SCALE * W / 8))
+        m1 = ndi.gaussian_filter(rng.normal(0, 1, (H // 8 + 1, W // 8 + 1)), (max(MURA_SCALE * W / 8 * MURA_ASPECT, 0.5), MURA_SCALE * W / 8))
         m1 = ndi.zoom(m1 / (m1.std() + 1e-9), (H / m1.shape[0], W / m1.shape[1]), order=1)[:H, :W]
         shade = 1 + MURA * 0.35 * np.tanh(m1)
         tint = np.array([1 + MURA_HUE, 1, 1 - MURA_HUE])
