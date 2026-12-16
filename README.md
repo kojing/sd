@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [liquid_wipe](expressions/liquid_wipe/) | 液体が剥がれるような画面ワイプ（座標マップを Pixel Processor で生成、GLSL 付き） | 未 |
 
 ## 新しい表現を追加するとき
 
