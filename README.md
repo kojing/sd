@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [ink_strokes](expressions/ink_strokes/) | 墨の刷毛跡の素材7種（濃い刷毛・密な筋・擦れ筋・擦れ→べた・墨だまり・飛沫・紙） | 未 |
 
 ## 新しい表現を追加するとき
 
