@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [paint_layers](expressions/paint_layers/) | 重ね塗り抽象画の素材8種（厚塗り・かすれ・削り・薄塗り・厚盛り・稜線・飛沫・下地） | 未 |
 
 ## 新しい表現を追加するとき
 
