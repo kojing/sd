@@ -226,7 +226,7 @@ def blend(fg, bg, mode, opacity, pos):
     connect(fg, b, "source")
     connect(bg, b, "destination")
     setp(b, "blendingmode", mode)
-    setp(b, "opacity", opacity)
+    setp(b, "opacitymult", opacity)
     return b
 
 

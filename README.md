@@ -27,6 +27,7 @@ expressions/
 | 名前 | 内容 | SD 検証 |
 |---|---|---|
 | [crumpled_sticker](expressions/crumpled_sticker/) | くしゃくしゃのステッカー／紙のシワ（height は Python で生成） | 未 |
+| [one_stroke](expressions/one_stroke/) | 一筆の塗り跡7種（拭い跡・墨3種・絵の具3種）。既存ノードのみ、Random Seed で変化 | 未 |
 
 ## 新しい表現を追加するとき
 
